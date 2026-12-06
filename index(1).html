@@ -1,0 +1,579 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0e1116">
+<title>OBD2 BLE Reader</title>
+<style>
+:root{--bg:#0e1116;--card:#181d25;--text:#e8edf3;--mut:#8b95a3;--acc:#2dd4bf;--warn:#f59e0b;--bad:#ef4444;--bd:#262d38}
+body.light{--bg:#f2f4f7;--card:#fff;--text:#14181f;--mut:#5b6572;--bd:#d9dee5;--acc:#0d9488}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px system-ui,sans-serif;padding:12px}
+header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px}
+h1{font-size:20px;margin:0;flex:1}
+button{background:var(--acc);color:#04201c;border:0;border-radius:10px;padding:12px 18px;font-size:16px;font-weight:600}
+button.sec{background:var(--card);color:var(--text);border:1px solid var(--bd)}
+button:disabled{opacity:.4}
+#status{color:var(--mut);font-size:14px}
+#shift{height:10px;border-radius:5px;background:var(--bd);margin-bottom:10px}
+#shift.on{background:var(--bad);animation:fl .25s infinite alternate}
+@keyframes fl{to{opacity:.25}}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px}
+body.hud .grid,body.hud .dials{transform:scaleX(-1)}
+.tile{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:14px}
+.tile .l{color:var(--mut);font-size:13px}
+.tile .v{font-size:38px;font-weight:700;margin-top:4px;font-variant-numeric:tabular-nums}
+.u{font-size:14px;color:var(--mut);margin-left:4px;font-weight:400}
+.bar{height:6px;background:var(--bd);border-radius:3px;margin-top:8px;overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:var(--acc);transition:width .3s}
+.st{font-size:11px;color:var(--mut);margin-top:4px;text-align:center}
+.dials{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:10px}
+.dial{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:6px;transition:opacity .3s}
+.dial svg{width:100%;display:block}
+.dial circle{fill:none;stroke-width:14;stroke-linecap:round}
+.dial .bg{stroke:var(--bd);stroke-dasharray:377 503}
+.dial .fg{stroke:var(--acc);stroke-dasharray:0 503;transition:stroke-dasharray .25s}
+.dial text{text-anchor:middle;fill:var(--text)}
+.dial .n{font-size:44px;font-weight:700}.dial .u{font-size:14px;fill:var(--mut)}.dial .l{font-size:16px;fill:var(--mut)}
+.sc{display:flex;gap:10px;padding:6px 0;border-bottom:1px solid var(--bd)}.sc b{min-width:18px}.sc.ok{color:var(--acc)}.sc.warn{color:var(--warn)}.sc.bad{color:var(--bad)}
+section{margin-top:16px;background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:14px}
+h2{font-size:16px;margin:0 0 10px}
+.dtc{display:flex;gap:10px;align-items:center;padding:6px 0;border-bottom:1px solid var(--bd)}
+.dtc b{color:var(--warn);min-width:62px;font-family:ui-monospace,monospace}
+.ok{color:var(--acc)}.bad{color:var(--bad)}
+#log{height:160px;overflow:auto;background:var(--bg);border-radius:8px;padding:8px;font:12px ui-monospace,monospace;color:var(--mut);white-space:pre-wrap}
+input[type=text],input[type=number],select{background:var(--bg);color:var(--text);border:1px solid var(--bd);border-radius:8px;padding:10px;font-size:16px;min-width:0}
+input[type=text]{flex:1}
+.row{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
+.set{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px}
+.set label{display:flex;flex-direction:column;gap:4px;color:var(--mut);font-size:13px}
+.set label.cb{flex-direction:row;align-items:center;color:var(--text);font-size:15px}
+#gc{width:100%;height:150px;display:block;margin-top:8px}
+.note{color:var(--warn);font-size:14px;margin-bottom:10px;display:none}
+</style>
+</head>
+<body>
+<header>
+  <h1>OBD2 BLE Reader</h1>
+  <span id="status">Disconnected</span>
+  <button id="connect">Connect</button>
+  <button id="demo" class="sec">Demo</button>
+  <button id="disconnect" class="sec" disabled>Disconnect</button>
+</header>
+<div class="note" id="note">Web Bluetooth isn’t available here. Use Chrome or Edge on Android or desktop over HTTPS (iOS browsers don’t support it). Demo mode still works.</div>
+<div id="shift"></div>
+<div class="dials" id="dials"></div>
+<div class="grid" id="grid"></div>
+
+<section><h2>Live findings</h2><div id="finds"></div></section>
+
+<section><h2>Live graph</h2><select id="gsel"></select><canvas id="gc"></canvas></section>
+
+<section>
+  <h2>Trip &amp; performance</h2>
+  <div id="trip"></div>
+  <div class="row">
+    <button class="sec" id="resetTrip">Reset trip</button>
+    <button class="sec" id="recBtn">Record log</button>
+    <button class="sec" id="expBtn">Export CSV</button>
+  </div>
+</section>
+
+<section>
+  <h2>Diagnostics</h2>
+  <div class="row" style="margin:0 0 10px">
+    <button id="fullScan" disabled>Full scan</button>
+    <button class="sec" id="saveRep">Save report</button>
+    <button class="sec" id="readDtc" disabled>Stored codes</button>
+    <button class="sec" id="pendDtc" disabled>Pending</button>
+    <button class="sec" id="permDtc" disabled>Permanent</button>
+    <button class="sec" id="freeze" disabled>Freeze frame</button>
+    <button class="sec" id="ready" disabled>Readiness / MIL</button>
+    <button class="sec" id="readVin" disabled>VIN</button>
+    <button class="sec" id="clearDtc" disabled>Clear codes</button>
+  </div>
+  <div id="dtcs"><span style="color:var(--mut)">No data yet.</span></div>
+</section>
+
+<section>
+  <h2>Maintenance</h2>
+  <div id="maint"></div>
+  <div class="row"><button class="sec" id="addm">Add item</button></div>
+</section>
+
+<section>
+  <h2>Settings</h2>
+  <div class="set">
+    <label>Units<select data-k="units"><option value="m">Metric</option><option value="i">Imperial</option></select></label>
+    <label>Theme<select data-k="theme"><option value="d">Night</option><option value="l">Day</option></select></label>
+    <label>Shift light RPM<input type="number" data-k="shift"></label>
+    <label>Coolant warning (°C)<input type="number" data-k="cool"></label>
+    <label>Fuel price per L (metric) or gal (imperial)<input type="number" step="0.01" data-k="price"></label>
+    <label>Odometer<input type="number" id="odo"></label>
+    <label class="cb"><input type="checkbox" data-k="beep"> Beep on coolant warning</label>
+    <label class="cb"><input type="checkbox" data-k="voice"> Voice alerts</label>
+    <label class="cb"><input type="checkbox" data-k="hud"> HUD mirror mode</label>
+  </div>
+  <div class="row" id="slots"></div>
+  <div class="row"><button class="sec" id="fs">Fullscreen + keep screen on</button></div>
+</section>
+
+<section>
+  <h2>Terminal</h2>
+  <div id="log"></div>
+  <div class="row">
+    <input type="text" id="cmd" placeholder="e.g. 010C or ATDP" autocapitalize="characters">
+    <button class="sec" id="send" disabled>Send</button>
+  </div>
+</section>
+
+<script>
+const $=id=>document.getElementById(id), sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const SERVICES=[0xfff0,0xffe0,0x18f0,0xae30,'6e400001-b5a8-f393-e0a9-e50e24dcca9e','000018f0-0000-1000-8000-00805f9b34fb'];
+const DEF={units:'m',theme:'d',shift:6500,cool:105,price:1.5,odo:0,beep:1,voice:0,hud:0,g:'0C',dials:['0C','0D','05','11'],
+  maint:[{n:'Oil change',km:8000,last:0},{n:'Tire rotation',km:10000,last:0},{n:'Air filter',km:25000,last:0}]};
+let S;try{S={...DEF,...JSON.parse(localStorage.getItem('obd_s')||'{}')}}catch(e){S={...DEF}}
+const save=()=>{try{localStorage.setItem('obd_s',JSON.stringify(S))}catch(e){}};
+
+// pid, label, unit, bytes, formula, bar max, [1 = no polling]
+const PIDS=[
+ ['0C','RPM','rpm',2,(a,b)=>(a*256+b)/4,8000],['0D','Speed','km/h',1,a=>a,220],
+ ['05','Coolant','°C',1,a=>a-40,130],['04','Engine load','%',1,a=>a*100/255,100],
+ ['11','Throttle','%',1,a=>a*100/255,100],['0F','Intake air','°C',1,a=>a-40,80],
+ ['0B','MAP','kPa',1,a=>a,255],['10','MAF','g/s',2,(a,b)=>(a*256+b)/100,300],
+ ['2F','Fuel level','%',1,a=>a*100/255,100],['5C','Oil temp','°C',1,a=>a-40,150],
+ ['42','Module volt','V',2,(a,b)=>(a*256+b)/1000,16],
+ ['06','ST fuel trim B1','%',1,a=>a*100/128-100,25],['07','LT fuel trim B1','%',1,a=>a*100/128-100,25],
+ ['08','ST fuel trim B2','%',1,a=>a*100/128-100,25],['09','LT fuel trim B2','%',1,a=>a*100/128-100,25],
+ ['0E','Timing advance','°',1,a=>a/2-64,64],
+ ['14','O2 B1S1','V',1,a=>a/200,1.1],['15','O2 B1S2','V',1,a=>a/200,1.1],['18','O2 B2S1','V',1,a=>a/200,1.1],['19','O2 B2S2','V',1,a=>a/200,1.1],
+ ['21','Dist with MIL','km',2,(a,b)=>a*256+b,65535,1],['31','Dist since clear','km',2,(a,b)=>a*256+b,65535,1]];
+const P=id=>PIDS.find(p=>p[0]===id);
+const CV={'km/h':[v=>v*.621371,'mph'],'°C':[v=>v*9/5+32,'°F'],'kPa':[v=>v*.145038,'psi'],'km':[v=>v*.621371,'mi']};
+const cv=(v,u)=>S.units==='i'&&CV[u]?[CV[u][0](v),CV[u][1]]:[v,u];
+const fmt=x=>Math.abs(x)>=10?x.toFixed(0):Math.abs(x)>=1?x.toFixed(1):x.toFixed(2);
+const WARN={'0C':()=>S.shift,'05':()=>S.cool};
+const row=(a,b,c)=>`<div class="dtc"><b style="min-width:190px;color:var(--text)">${a}</b><span class="${c||''}">${b}</span></div>`;
+
+let device,server,wChar,nChar,buf='',waiter=null,connected=false,polling=false,pollGen=0,busy=Promise.resolve(),manual=false,demo=false;
+const supported=new Set(),st={},hist={},dialEls={};
+const enc=new TextEncoder(),dec=new TextDecoder();
+const log=s=>{const l=$('log');l.textContent+=s+'\n';l.scrollTop=l.scrollHeight};
+const setStatus=s=>$('status').textContent=s;
+const DIAG=['fullScan','readDtc','pendDtc','permDtc','freeze','ready','clearDtc','readVin','send'];
+function setUi(on){connected=on;$('connect').disabled=on;$('demo').disabled=on;$('disconnect').disabled=!on;DIAG.forEach(i=>$(i).disabled=!on)}
+if(!navigator.bluetooth){$('note').style.display='block';$('connect').disabled=true}
+
+// ---------- tiles & dials ----------
+PIDS.forEach(p=>{const d=document.createElement('div');d.className='tile';d.id='t'+p[0];d.style.display='none';
+  d.innerHTML=`<div class="l">${p[1]}</div><div class="v"><span>--</span><span class="u">${p[2]}</span></div><div class="bar"><i></i></div><div class="st"></div>`;$('grid').appendChild(d)});
+const bat=document.createElement('div');bat.className='tile';
+bat.innerHTML=`<div class="l">Battery (adapter)</div><div class="v"><span id="bv">--</span><span class="u">V</span></div>`;$('grid').appendChild(bat);
+
+const rng=id=>id==='05'?[40,130]:['06','07','08','09','0E'].includes(id)?[-P(id)[5],P(id)[5]]:[0,P(id)[5]];
+function buildDials(){
+  $('dials').innerHTML='';for(const k in dialEls)delete dialEls[k];
+  S.dials.forEach(id=>{const p=P(id),w=document.createElement('div');w.className='dial';
+    w.innerHTML=`<svg viewBox="0 0 200 200"><circle class="bg" cx="100" cy="100" r="80" transform="rotate(135 100 100)"/><circle class="fg" cx="100" cy="100" r="80" transform="rotate(135 100 100)"/><text class="n" x="100" y="108">--</text><text class="u" x="100" y="132">${cv(0,p[2])[1]}</text><text class="l" x="100" y="172">${p[1]}</text></svg><div class="st"></div>`;
+    $('dials').appendChild(w);dialEls[id]=w});
+  refreshVis();
+}
+function refreshVis(){
+  PIDS.forEach(p=>$('t'+p[0]).style.display=supported.has(p[0])&&!dialEls[p[0]]&&!p[6]?'':'none');
+  for(const k in dialEls)dialEls[k].style.opacity=!supported.size||supported.has(k)?1:.35;
+}
+function setDial(id,v){
+  const [lo,hi]=rng(id),w=dialEls[id],f=Math.max(0,Math.min(1,(v-lo)/(hi-lo))),fg=w.querySelector('.fg'),[x,u]=cv(v,P(id)[2]);
+  fg.style.strokeDasharray=`${377*f} 503`;fg.style.stroke=WARN[id]&&v>=WARN[id]()?'var(--bad)':'var(--acc)';
+  w.querySelector('.n').textContent=fmt(x);w.querySelector('.u').textContent=u;
+}
+
+// ---------- value handling ----------
+let lastAl=0;
+function alarm(n){const t=Date.now();if(t-lastAl<6000)return;lastAl=t;
+  if(S.beep)try{const a=new(window.AudioContext||window.webkitAudioContext)(),o=a.createOscillator();o.frequency.value=880;o.connect(a.destination);o.start();o.stop(a.currentTime+.25);setTimeout(()=>a.close(),500)}catch(e){}
+  if(S.voice&&window.speechSynthesis)speechSynthesis.speak(new SpeechSynthesisUtterance(n+' warning'))}
+function onVal(id,v){
+  const p=P(id),t=performance.now(),s=st[id]||(st[id]={min:v,max:v});s.min=Math.min(s.min,v);s.max=Math.max(s.max,v);
+  const txt='min '+fmt(cv(s.min,p[2])[0])+' · max '+fmt(cv(s.max,p[2])[0]);
+  if(dialEls[id]){setDial(id,v);dialEls[id].querySelector('.st').textContent=txt}
+  else{const [x,u]=cv(v,p[2]),el=$('t'+id);el.querySelector('.v span').textContent=fmt(x);el.querySelector('.u').textContent=u;
+    el.querySelector('.bar i').style.width=Math.max(0,Math.min(100,v/p[5]*100))+'%';el.querySelector('.st').textContent=txt}
+  const h=hist[id]||(hist[id]=[]);h.push(v);if(h.length>150)h.shift();
+  if(id===S.g)drawGraph();
+  rec.cur[id]=v;tripTick(id,v,t);
+  if(id==='05'&&v>=S.cool)alarm('Coolant');
+  if(id==='0C')$('shift').classList.toggle('on',v>=S.shift);
+}
+
+// ---------- graph ----------
+PIDS.filter(p=>!p[6]).forEach(p=>$('gsel').add(new Option(p[1],p[0])));
+$('gsel').value=S.g;$('gsel').onchange=()=>{S.g=$('gsel').value;save();drawGraph()};
+function drawGraph(){
+  const c=$('gc'),dp=devicePixelRatio||1,w=c.clientWidth,h=c.clientHeight;
+  if(c.width!==Math.round(w*dp)){c.width=Math.round(w*dp);c.height=Math.round(h*dp)}
+  const x=c.getContext('2d');x.setTransform(dp,0,0,dp,0,0);x.clearRect(0,0,w,h);
+  const a=hist[S.g]||[];if(a.length<2)return;
+  let lo=Math.min(...a),hi=Math.max(...a);if(hi-lo<1)hi=lo+1;
+  const css=getComputedStyle(document.body),u=P(S.g)[2];
+  x.strokeStyle=css.getPropertyValue('--acc');x.lineWidth=2;x.beginPath();
+  a.forEach((v,i)=>{const X=i/(a.length-1)*w,Y=h-6-(v-lo)/(hi-lo)*(h-26);i?x.lineTo(X,Y):x.moveTo(X,Y)});x.stroke();
+  x.fillStyle=css.getPropertyValue('--mut');x.font='12px sans-serif';x.fillText(fmt(cv(hi,u)[0])+' '+cv(0,u)[1],4,12);x.fillText(fmt(cv(lo,u)[0]),4,h-8);
+}
+
+// ---------- trip, economy, 0-100, recording ----------
+let trip,tl,rpmNow=0,ac={s:0,t:0,res:null};
+const rec={on:false,rows:[],cur:{},timer:null,t0:0};
+function resetTrip(){trip={t0:null,dist:0,idle:0,fuel:0,max:0};tl={};ac={s:0,t:0,res:null};renderTrip()}
+const dtOf=(k,t)=>{const d=tl[k]?(t-tl[k])/1000:0;tl[k]=t;return Math.min(d,2)};
+function tripTick(id,v,t){
+  if(id==='0C')rpmNow=v;
+  if(id==='0D'){
+    const d=dtOf(id,t);trip.t0=trip.t0||Date.now();trip.dist+=v*d/3600;S.odo+=v*d/3600;trip.max=Math.max(trip.max,v);
+    if(v<1&&rpmNow>0)trip.idle+=d;
+    const tgt=S.units==='i'?96.56:100;
+    if(v<1)ac.s=1;else if(ac.s===1){ac.s=2;ac.t=t}
+    if(ac.s===2&&v>=tgt){ac.res=((t-ac.t)/1000).toFixed(1);ac.s=0}
+  }
+  if(id==='10')trip.fuel+=v/14.7/740*dtOf(id,t); // g/s air → litres of petrol
+}
+const fmtT=s=>{s=Math.round(s);return Math.floor(s/3600)+':'+String(Math.floor(s/60)%60).padStart(2,'0')+':'+String(s%60).padStart(2,'0')};
+function renderTrip(){
+  if(!trip)return;
+  const el=trip.t0?(Date.now()-trip.t0)/1000:0,[d,du]=cv(trip.dist,'km'),[mx,su]=cv(trip.max,'km/h'),imp=S.units==='i';
+  const l100=trip.dist>.1&&trip.fuel>0?trip.fuel/trip.dist*100:null;
+  const eco=l100==null?'--':imp?(235.215/l100).toFixed(1)+' mpg':l100.toFixed(1)+' L/100km';
+  const vol=imp?trip.fuel/3.785:trip.fuel;
+  $('trip').innerHTML=row('Time',fmtT(el))+row('Distance',d.toFixed(2)+' '+du)+
+    row('Average speed',(el>5?cv(trip.dist/el*3600,'km/h')[0].toFixed(0):'--')+' '+su)+row('Top speed',mx.toFixed(0)+' '+su)+
+    row('Idle time',fmtT(trip.idle))+row('Fuel used (from MAF)',vol.toFixed(2)+(imp?' gal':' L'))+row('Economy',eco)+
+    row('Fuel cost (estimate)',(vol*S.price).toFixed(2))+
+    row(imp?'0–60 mph':'0–100 km/h',ac.s===2?'Running…':ac.s===1?'Armed, stopped':'--',ac.s?'':'')+
+    (ac.res?row('Last run',ac.res+' s','ok'):'');
+}
+$('resetTrip').onclick=resetTrip;
+$('recBtn').onclick=()=>{
+  rec.on=!rec.on;
+  if(rec.on){rec.rows=[];rec.t0=Date.now();rec.timer=setInterval(()=>{if(rec.rows.length<20000)rec.rows.push({t:((Date.now()-rec.t0)/1000).toFixed(1),...rec.cur});$('recBtn').textContent='Stop ('+rec.rows.length+')'},500)}
+  else{clearInterval(rec.timer);$('recBtn').textContent='Record log ('+rec.rows.length+' rows)'}
+};
+$('expBtn').onclick=()=>{
+  if(!rec.rows.length){alert('Record a log first.');return}
+  const cols=PIDS.filter(p=>!p[6]);
+  let o='time_s,'+cols.map(p=>p[1]+' ('+p[2]+')').join(',')+'\n';
+  rec.rows.forEach(r=>o+=r.t+','+cols.map(p=>r[p[0]]==null?'':(+r[p[0]]).toFixed(2)).join(',')+'\n');
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([o],{type:'text/csv'}));
+  a.download='obd-log-'+new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')+'.csv';a.click();
+};
+
+// ---------- ELM327 link ----------
+function onData(e){buf+=dec.decode(e.target.value);if(buf.includes('>')&&waiter){const w=waiter;waiter=null;w(buf)}}
+async function write(str){
+  const data=enc.encode(str+'\r'),nr=wChar.properties.writeWithoutResponse;
+  for(let i=0;i<data.length;i+=20){const ch=data.slice(i,i+20);nr?await wChar.writeValueWithoutResponse(ch):await wChar.writeValue(ch)}
+}
+function demoCmd(c){
+  const m={'03':['43 02 04 20 01 71'],'07':['4700'],'0A':['4A00'],'0101':['41 01 82 07 E5 04'],'020200':['42 02 00 04 20'],
+    '0902':['49 02 01 31 48 47 43 47 35 36 35 35 58 57 41 30 32 37 33 39 31'],'04':['44'],'0904':['49 04 01 44 45 4D 4F 30 30 30 31'],'ATRV':['12.6V']};
+  return Promise.resolve(m[c]||['OK']);
+}
+function cmd(c,timeout=6000){
+  const run=async()=>{
+    if(!connected)throw new Error('not connected');
+    log('> '+c);
+    if(demo){const r=await demoCmd(c);log(r.join('\n'));return r}
+    buf='';
+    const p=new Promise((res,rej)=>{waiter=res;setTimeout(()=>{if(waiter===res){waiter=null;rej(new Error('timeout: '+c))}},timeout)});
+    await write(c);const r=await p;
+    const clean=r.replace(/>/g,'').replace(/\r/g,'\n').split('\n').map(s=>s.trim()).filter(Boolean);
+    log(clean.join('\n'));return clean;
+  };
+  const next=busy.then(run,run);busy=next.catch(()=>{});return next;
+}
+async function findChars(srv){
+  let w=null,n=null;
+  for(const c of await srv.getCharacteristics()){const p=c.properties;if(!n&&(p.notify||p.indicate))n=c;if(!w&&(p.write||p.writeWithoutResponse))w=c}
+  return{w,n};
+}
+async function openLink(){
+  setStatus('Connecting…');
+  server=await device.gatt.connect();wChar=nChar=null;
+  for(const s of await server.getPrimaryServices()){
+    if(/^0000180[0-9a]-/.test(s.uuid))continue;
+    const{w,n}=await findChars(s);if(w&&n){wChar=w;nChar=n;break}
+  }
+  if(!wChar||!nChar)throw new Error('No usable read/write characteristics found');
+  log('write '+wChar.uuid+' / notify '+nChar.uuid);
+  await nChar.startNotifications();nChar.addEventListener('characteristicvaluechanged',onData);
+  busy=Promise.resolve();setUi(true);setStatus('Initialising adapter…');
+  await initElm();setStatus('Connected: '+(device.name||'adapter'));keepAwake();poll();
+}
+async function onDrop(){
+  setUi(false);pollGen++;
+  if(manual){setStatus('Disconnected');return}
+  for(let i=1;i<=5&&!manual;i++){
+    setStatus('Link lost, reconnecting ('+i+'/5)…');await sleep(2000);
+    try{await openLink();return}catch(e){log('Reconnect failed: '+e.message)}
+  }
+  setStatus('Disconnected');
+}
+async function connect(){
+  try{
+    manual=false;demo=false;setStatus('Choosing device…');
+    device=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:SERVICES});
+    device.addEventListener('gattserverdisconnected',onDrop);
+    await openLink();
+  }catch(e){log('ERROR: '+e.message);setStatus('Error: '+e.message);try{device&&device.gatt.disconnect()}catch(_){}setUi(false)}
+}
+async function initElm(){
+  await cmd('ATZ',8000);
+  for(const c of['ATE0','ATL0','ATS0','ATH0','ATAT1','ATSP0'])await cmd(c);
+  const r=await cmd('0100',15000).catch(e=>{log(e.message);return[]});
+  if(r.join(' ').match(/UNABLE|ERROR/))log('Could not talk to ECU. Is the ignition on?');
+  await detectSupported();
+}
+function hexBytes(lines,prefix){
+  const j=lines.filter(l=>!/SEARCHING|BUS INIT/.test(l)).join('').replace(/\s/g,'').toUpperCase(),i=j.indexOf(prefix);
+  if(i<0)return null;
+  const hex=j.slice(i+prefix.length),out=[];for(let k=0;k+1<hex.length;k+=2)out.push(parseInt(hex.substr(k,2),16));return out;
+}
+async function detectSupported(){
+  supported.clear();
+  if(demo){PIDS.forEach(p=>supported.add(p[0]));refreshVis();return}
+  for(const base of[0,0x20,0x40]){
+    const pid=base.toString(16).padStart(2,'0').toUpperCase();let r;
+    try{r=await cmd('01'+pid)}catch(e){break}
+    const d=hexBytes(r,'41'+pid);if(!d||d.length<4)break;
+    const mask=((d[0]<<24)|(d[1]<<16)|(d[2]<<8)|d[3])>>>0;
+    for(let b=0;b<32;b++)if(mask&(1<<(31-b)))supported.add((base+b+1).toString(16).padStart(2,'0').toUpperCase());
+    if(!(mask&1))break;
+  }
+  refreshVis();log('Supported PIDs: '+[...supported].join(' '));
+}
+// ---------- demo ----------
+function sim(id){
+  const t=performance.now()/1000,r=Math.max(0,Math.sin(t/6)),q=r*r;
+  return{'0C':800+q*5600+Math.random()*50,'0D':q*130,'05':Math.min(92,40+t*2),'04':20+r*60,'11':10+r*70,'0F':32,'0B':35+r*60,
+    '10':3+r*80,'2F':62,'5C':85,'42':14.1,'06':Math.sin(t)*3,'07':Math.cos(t/3)*4,'08':Math.sin(t/2)*3,'09':Math.cos(t/4)*3,
+    '0E':10+q*25,'21':0,'31':1234,'14':.45+.4*Math.sin(t*6),'15':.65+.02*Math.sin(t),'18':.45+.4*Math.sin(t*5),'19':.66}[id];
+}
+$('demo').onclick=()=>{manual=false;demo=true;supported.clear();PIDS.forEach(p=>supported.add(p[0]));setUi(true);setStatus('Demo mode (simulated data)');refreshVis();keepAwake();poll()};
+$('connect').onclick=connect;
+$('disconnect').onclick=()=>{manual=true;pollGen++;if(demo){demo=false;setUi(false);setStatus('Disconnected')}else device&&device.gatt.disconnect()};
+
+// ---------- polling ----------
+async function getPid(id,mode='01'){
+  if(demo)return sim(id);
+  const p=P(id),sfx=mode==='02'?'00':'';
+  const d=hexBytes(await cmd(mode+id+sfx,4000),(mode==='01'?'41':'42')+id+sfx);
+  return !d||d.length<p[3]?null:p[4](d[0],d[1]);
+}
+async function poll(){
+  const gen=++pollGen;polling=true;let cycle=0;
+  while(connected&&pollGen===gen){
+    for(const p of PIDS){
+      if(!connected||pollGen!==gen)break;
+      if(!supported.has(p[0])||p[6])continue;
+      if(cycle%(dialEls[p[0]]?1:['14','15','18','19'].includes(p[0])?2:4))continue;
+      try{const v=await getPid(p[0]);if(v!=null)onVal(p[0],v)}catch(e){log(e.message)}
+      if(demo)await sleep(50);
+    }
+    if(cycle%4===0){try{const m=(await cmd('ATRV',3000)).join(' ').match(/[\d.]+/);if(m){$('bv').textContent=m[0];rec.cur.bat=parseFloat(m[0])}}catch(e){}}
+    cycle++;
+  }
+  if(pollGen===gen)polling=false;
+}
+async function withPollingPaused(fn){
+  const was=polling;pollGen++;polling=false;await busy;
+  try{return await fn()}finally{if(was&&connected)poll()}
+}
+
+// ---------- diagnostics ----------
+const decodeDtc=(a,b)=>'PCBU'[a>>6]+((a>>4)&3)+(a&15).toString(16).toUpperCase()+b.toString(16).padStart(2,'0').toUpperCase();
+const DTC={P0011:'Intake cam timing over-advanced B1',P0016:'Crank/cam correlation B1',P0101:'MAF sensor performance',P0102:'MAF circuit low',P0103:'MAF circuit high',P0106:'MAP sensor performance',P0112:'Intake air temp circuit low',P0113:'Intake air temp circuit high',P0117:'Coolant temp circuit low',P0118:'Coolant temp circuit high',P0128:'Coolant below thermostat temp',P0131:'O2 sensor B1S1 low voltage',P0133:'O2 sensor B1S1 slow response',P0135:'O2 sensor B1S1 heater circuit',P0141:'O2 sensor B1S2 heater circuit',P0171:'System too lean B1',P0172:'System too rich B1',P0174:'System too lean B2',P0175:'System too rich B2',P0300:'Random/multiple cylinder misfire',P0301:'Cylinder 1 misfire',P0302:'Cylinder 2 misfire',P0303:'Cylinder 3 misfire',P0304:'Cylinder 4 misfire',P0305:'Cylinder 5 misfire',P0306:'Cylinder 6 misfire',P0325:'Knock sensor circuit B1',P0335:'Crankshaft position sensor circuit',P0340:'Camshaft position sensor circuit',P0401:'EGR flow insufficient',P0420:'Catalyst efficiency below threshold B1',P0430:'Catalyst efficiency below threshold B2',P0441:'EVAP purge flow incorrect',P0442:'EVAP small leak',P0446:'EVAP vent control circuit',P0455:'EVAP large leak',P0456:'EVAP very small leak',P0500:'Vehicle speed sensor',P0505:'Idle control system',P0562:'System voltage low',P0563:'System voltage high',P0606:'PCM processor fault',P0700:'Transmission control system',P0715:'Transmission input speed sensor',P0720:'Transmission output speed sensor'};
+let vinCache='',lastRep=[];
+const esc=x=>String(x).replace(/[<>&"]/g,''),IC={ok:'✓',warn:'!',bad:'✗',info:'i'};
+Object.assign(DTC,{P0100:'MAF circuit malfunction',P0107:'MAP circuit low',P0108:'MAP circuit high',P0120:'Throttle position sensor circuit',P0121:'Throttle position sensor performance',P0122:'Throttle position sensor low',P0123:'Throttle position sensor high',P0125:'Coolant too cold for closed-loop fuel control',P0130:'O2 sensor B1S1 circuit',P0134:'O2 sensor B1S1 no activity',P0136:'O2 sensor B1S2 circuit',P0137:'O2 sensor B1S2 low voltage',P0138:'O2 sensor B1S2 high voltage',P0139:'O2 sensor B1S2 slow response',P0170:'Fuel trim malfunction B1',P0200:'Injector circuit',P0217:'Engine over-temperature',P0230:'Fuel pump primary circuit',P0299:'Turbo/supercharger underboost',P0400:'EGR flow malfunction',P0402:'EGR flow excessive',P0411:'Secondary air flow incorrect',P0440:'EVAP system malfunction',P0443:'EVAP purge valve circuit',P0449:'EVAP vent valve circuit',P0480:'Cooling fan 1 control circuit',P0501:'Vehicle speed sensor range',P0506:'Idle RPM lower than expected',P0507:'Idle RPM higher than expected',P0524:'Engine oil pressure too low',P0601:'PCM memory checksum error',P0620:'Generator control circuit',P0741:'Torque converter clutch stuck off',P2096:'Post-catalyst fuel trim too lean B1',P2097:'Post-catalyst fuel trim too rich B1',P2187:'System too lean at idle B1',P2188:'System too rich at idle B1'});
+const CAUSE={};[['P0420,P0430,P2096,P2097','Worn catalytic converter, failing rear O2 sensor, exhaust leak'],['P0171,P0174,P2187','Vacuum/intake leak, dirty MAF sensor, weak fuel pump or clogged filter'],['P0172,P0175,P2188','Leaking injector, high fuel pressure, dirty air filter, faulty MAF or coolant sensor'],['P0300','Worn plugs or coils, vacuum leak, low fuel pressure, cam/crank sensor'],['P0301,P0302,P0303,P0304,P0305,P0306','Plug, coil or injector on that cylinder: swap the coil with another cylinder to confirm'],['P0442,P0456','Loose or worn gas cap, cracked EVAP hose, purge or vent valve'],['P0455','Missing/loose gas cap, large EVAP hose leak, failed vent valve'],['P0128,P0125','Thermostat stuck open, low coolant, bad coolant sensor'],['P0101,P0102,P0103','Dirty or failed MAF sensor, intake leak after the MAF, clogged air filter'],['P0112,P0113,P0117,P0118','Sensor or its wiring/connector'],['P0335,P0340,P0016','Crank/cam sensor, wiring or reluctor wheel (can cause no-start)'],['P0401,P0402,P0400','Clogged EGR passages or stuck EGR valve'],['P0500,P0501','Speed sensor, wiring or ABS tone ring'],['P0505,P0506,P0507','Dirty throttle body or idle valve, vacuum leak'],['P0562,P0563,P0620','Weak battery or charging system (alternator, belt, regulator)'],['P0011','Low or dirty oil, VVT solenoid, stretched timing chain'],['P0131,P0133,P0135,P0141,P0134,P0137,P0139','O2 sensor or its heater, wiring, exhaust leak'],['P0700,P0715,P0720,P0741','Transmission fault: read the transmission module for specific codes']].forEach(([k,v])=>k.split(',').forEach(c=>CAUSE[c]=v));
+const describe=c=>DTC[c]||(c[0]==='P'&&c[1]==='1'?'Manufacturer-specific code':({P:'Powertrain code',B:'Body code',C:'Chassis code',U:'Network code'}[c[0]]||'Unknown code'))+' – not in built-in list, search it for your vehicle';
+const hGet=()=>{try{return JSON.parse(localStorage.getItem('obd_h')||'{}')}catch(e){return{}}},hSet=h=>{try{localStorage.setItem('obd_h',JSON.stringify(h))}catch(e){}};
+function logCodes(cs){const h=hGet();cs.forEach(c=>{if(!h[c]||h[c].cleared)h[c]={first:h[c]?h[c].first:Date.now(),n:(h[c]?h[c].n:0)+1}});hSet(h);return h}
+function markCleared(){const h=hGet();for(const c in h)h[c].cleared=Date.now();hSet(h)}
+function showDtcs(title,codes,none,hi){
+  let h=`<div style="color:var(--mut);margin-bottom:6px">${title}</div>`;
+  if(!codes.length)h+=`<div class="ok">${none}</div>`;
+  codes.forEach(c=>{const x=hi&&hi[c],sub='style="flex-basis:100%;color:var(--mut);font-size:13px"';
+    h+=`<div class="dtc" style="flex-wrap:wrap"><b>${c}</b><span>${describe(c)}</span>`+(CAUSE[c]?`<div ${sub}>Likely causes: ${CAUSE[c]}</div>`:'')+
+      (x?`<div ${sub}>First seen ${new Date(x.first).toLocaleDateString()}${x.n>1?' · came back '+(x.n-1)+'× after being cleared':''}</div>`:'')+'</div>'});
+  $('dtcs').innerHTML=h;
+}
+async function getCodes(c,pre){
+  const r=(await cmd(c,8000)).map(l=>l.replace(/^\d:/,'')).filter(l=>l.length>3);let d=hexBytes(r,pre);if(!d)return null;
+  if(d.length%2)d=d.slice(1);const o=[];for(let i=0;i+1<d.length;i+=2)if(d[i]||d[i+1])o.push(decodeDtc(d[i],d[i+1]));return o;
+}
+async function readCodes(c,pre,title){
+  try{const codes=await getCodes(c,pre);
+    if(!codes){showDtcs(title,[],'No codes reported');return}
+    showDtcs(title,codes,'No codes',title==='Stored codes'&&!demo?logCodes(codes):null);
+  }catch(e){log(e.message)}
+}
+$('readDtc').onclick=()=>withPollingPaused(()=>readCodes('03','43','Stored codes'));
+$('pendDtc').onclick=()=>withPollingPaused(()=>readCodes('07','47','Pending codes'));
+$('permDtc').onclick=()=>withPollingPaused(()=>readCodes('0A','4A','Permanent codes'));
+async function readiness(){
+  const d=hexBytes(await cmd('0101'),'4101');if(!d||d.length<4)return null;
+  const[A,B,C,D]=d,items=[];
+  const names=B&8?['NMHC catalyst','NOx/SCR','','Boost pressure','','Exhaust gas sensor','PM filter','EGR/VVT']
+    :['Catalyst','Heated catalyst','EVAP system','Secondary air','A/C refrigerant','O2 sensor','O2 sensor heater','EGR'];
+  [['Misfire',0],['Fuel system',1],['Components',2]].forEach(([n,i])=>{if(B&(1<<i))items.push([n,!(B&(16<<i))])});
+  names.forEach((n,i)=>{if(n&&(C&(1<<i)))items.push([n,!(D&(1<<i))])});
+  return{mil:!!(A&128),n:A&127,items};
+}
+$('ready').onclick=()=>withPollingPaused(async()=>{
+  try{const r=await readiness();if(!r){$('dtcs').innerHTML='No response';return}
+    let h='<div style="color:var(--mut);margin-bottom:6px">Readiness monitors</div>'+row('Check engine light',(r.mil?'ON':'Off')+' · '+r.n+' stored code(s)',r.mil?'bad':'ok');
+    r.items.forEach(([n,ok])=>h+=row(n,ok?'Ready':'Not ready',ok?'ok':'bad'));
+    for(const[id,l]of[['21','Distance with MIL on'],['31','Distance since codes cleared']]){
+      const v=await getPid(id).catch(()=>null);if(v!=null){const[x,u]=cv(v,'km');h+=row(l,Math.round(x)+' '+u)}}
+    $('dtcs').innerHTML=h;
+  }catch(e){log(e.message)}
+});
+async function fullScan(){
+  const L=[],add=(s,t)=>L.push([s,t]),num=id=>supported.has(id)?getPid(id).catch(()=>null):null;
+  $('dtcs').innerHTML='<span style="color:var(--mut)">Scanning, this takes a few seconds…</span>';
+  try{
+    try{const v=parseFloat(((await cmd('ATRV',3000)).join(' ').match(/[\d.]+/)||[])[0]);
+      if(v){if((rec.cur['0C']||0)>500)add(v<13||v>14.8?'bad':'ok','Charging voltage '+v+' V'+(v<13?' – low: check alternator, belt, battery cables':v>14.8?' – too high: regulator fault?':''));
+        else add(v<12?'bad':v<12.4?'warn':'ok','Battery '+v+' V with engine off'+(v<12?' – discharged or failing':v<12.4?' – partly discharged':''))}}catch(e){}
+    try{const hex=(await cmd('0904',8000)).map(l=>l.replace(/^\d:/,'')).join('').replace(/\s/g,'').replace(/4904\d{2}/g,'');let t='';
+      for(let i=0;i+1<hex.length;i+=2){const c=parseInt(hex.substr(i,2),16);if(c>=32&&c<127)t+=String.fromCharCode(c)}
+      if(t.trim())add('info','ECU calibration ID: '+esc(t.trim()))}catch(e){}
+    const rd=await readiness().catch(()=>null),sc=await getCodes('03','43').catch(()=>null),pc=await getCodes('07','47').catch(()=>null),pm=await getCodes('0A','4A').catch(()=>null);
+    const hi=sc&&!demo?logCodes(sc):{};
+    (sc||[]).forEach(c=>add('bad','Stored '+c+': '+describe(c)+(CAUSE[c]?'. Likely: '+CAUSE[c]:'')+(hi[c]&&hi[c].n>1?' (recurring: came back '+(hi[c].n-1)+'× after clearing)':'')));
+    (pc||[]).forEach(c=>add('warn','Pending '+c+': '+describe(c)+' – seen once, not yet confirmed'));
+    (pm||[]).forEach(c=>add('warn','Permanent '+c+': '+describe(c)+' – stays until the car re-tests OK'));
+    if(sc&&!sc.length&&!(pc||[]).length&&!(pm||[]).length)add('ok','No stored, pending or permanent codes');
+    if(sc&&sc.length){const f=[];
+      for(const id of['0C','0D','05','04']){const v=await getPid(id,'02').catch(()=>null);if(v!=null){const p=P(id);f.push(p[1]+' '+fmt(cv(v,p[2])[0])+' '+cv(0,p[2])[1])}}
+      if(f.length)add('info','Freeze frame (when the fault was set): '+f.join(', '))}
+    if(rd){add(rd.mil?'bad':'ok','Check engine light '+(rd.mil?'ON':'off')+' ('+rd.n+' code'+(rd.n===1?'':'s')+')');
+      const nr=rd.items.filter(i=>!i[1]).map(i=>i[0]),pass=!rd.mil&&nr.length<=1;
+      add(nr.length?'warn':'ok',nr.length?'Monitors not ready: '+nr.join(', '):'All supported readiness monitors are ready');
+      add(pass?'ok':'warn','Emissions pre-check: '+(pass?'likely to pass':'likely NOT ready')+(rd.mil?' (light is on)':nr.length>1?' (needs more driving to finish tests)':'')+' – rules vary by state')}
+    for(const[a,b,n]of[['06','07','Bank 1'],['08','09','Bank 2']]){
+      const sh=await num(a),lg=await num(b);
+      if(sh!=null&&lg!=null){const t=sh+lg;add(Math.abs(lg)>10||Math.abs(t)>15?'warn':'ok',n+' fuel trim: short '+fmt(sh)+'%, long '+fmt(lg)+'%'+(lg>10||t>15?' – running lean: vacuum leak, dirty MAF, weak fuel pump':lg<-10||t<-15?' – running rich: leaking injector, high fuel pressure, bad sensor':' – normal'))}}
+    const nb=L.filter(x=>x[0]==='bad').length,nw=L.filter(x=>x[0]==='warn').length;
+    L.unshift([nb?'bad':nw?'warn':'ok',nb?'Problems found: '+nb+' serious, '+nw+' to watch':nw?'Needs attention: '+nw+' item(s) to watch':'Looks healthy: nothing wrong found']);
+    $('dtcs').innerHTML=L.map(([s,t])=>`<div class="sc ${s}"><b>${IC[s]}</b><span>${t}</span></div>`).join('');
+    lastRep=L.map(([s,t])=>'['+s.toUpperCase()+'] '+t);
+  }catch(e){log(e.message);$('dtcs').innerHTML='Scan failed: '+esc(e.message)}
+}
+$('fullScan').onclick=()=>withPollingPaused(fullScan);
+$('saveRep').onclick=()=>{
+  if(!lastRep.length){alert('Run a full scan first.');return}
+  const txt='OBD2 DIAGNOSTIC REPORT\n'+new Date().toLocaleString()+(vinCache?'\nVIN: '+vinCache:'')+'\n\n'+lastRep.join('\n')+'\n';
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([txt],{type:'text/plain'}));a.download='obd-report-'+new Date().toISOString().slice(0,10)+'.txt';a.click();
+};
+// live analysis from streaming data
+function renderFinds(){
+  if(!connected){$('finds').innerHTML='<span style="color:var(--mut)">Connect or start Demo for live analysis.</span>';return}
+  const c=rec.cur,F=[],add=(s,t)=>F.push([s,t]),rpm=c['0C'],run=rpm>500;
+  const rg=id=>{const a=(hist[id]||[]).slice(-40);return a.length>=25?Math.max(...a)-Math.min(...a):null};
+  if(c.bat!=null){if(run){if(c.bat<13)add('bad','Charging voltage low ('+c.bat+' V): check alternator, belt, battery cables');else if(c.bat>14.8)add('bad','Charging voltage too high ('+c.bat+' V): regulator fault?')}else if(c.bat<12)add('warn','Battery low ('+c.bat+' V)')}
+  if(c['05']!=null){if(c['05']>=S.cool)add('bad','Engine running hot ('+c['05']+' °C)');
+    else if(run&&c['05']<70&&trip.t0&&Date.now()-trip.t0>600000)add('warn','Coolant still under 70 °C after 10 minutes: thermostat may be stuck open (P0128)')}
+  [['06','07','Bank 1'],['08','09','Bank 2']].forEach(([a,b,n])=>{if(c[a]!=null&&c[b]!=null){const t=c[a]+c[b];
+    if(c[b]>10||t>20)add('warn',n+' running lean (trims '+fmt(c[a])+'% / '+fmt(c[b])+'%): vacuum leak, dirty MAF, weak fuel pump');
+    else if(c[b]<-10||t<-20)add('warn',n+' running rich (trims '+fmt(c[a])+'% / '+fmt(c[b])+'%): leaking injector, high fuel pressure')}});
+  if(c['0F']>60)add('warn','Intake air is hot ('+c['0F']+' °C): heat soak or airflow problem');
+  if(rpm>1500&&c['05']>70){const r1=rg('14'),r2=rg('15');
+    if(r1!=null&&r1<.15)add('warn','Front O2 sensor (B1S1) is barely switching: sensor may be slow or dead');
+    if(r1>.5&&r2>.5)add('warn','Rear O2 sensor (B1S2) switches like the front one: catalytic converter likely weak (P0420)')}
+  if(!F.length)add('ok','No problems detected from live data');
+  $('finds').innerHTML=F.map(([s,t])=>`<div class="sc ${s}"><b>${IC[s]}</b><span>${t}</span></div>`).join('');
+}
+$('freeze').onclick=()=>withPollingPaused(async()=>{
+  const t='<div style="color:var(--mut);margin-bottom:6px">Freeze frame</div>';
+  try{
+    const d=hexBytes(await cmd('020200'),'420200');
+    if(!d||d.length<2||(!d[0]&&!d[1])){$('dtcs').innerHTML=t+'<div class="ok">No freeze frame stored</div>';return}
+    const c=decodeDtc(d[0],d[1]);let h=t+row('Triggering code',c+' – '+(DTC[c]||''),'bad');
+    for(const p of PIDS){if(p[6]||!supported.has(p[0]))continue;
+      const v=await getPid(p[0],'02').catch(()=>null);if(v!=null){const[x,u]=cv(v,p[2]);h+=row(p[1],x.toFixed(1)+' '+u)}}
+    $('dtcs').innerHTML=h;
+  }catch(e){log(e.message)}
+});
+$('clearDtc').onclick=()=>withPollingPaused(async()=>{
+  if(!confirm('Clear trouble codes and reset readiness monitors?'))return;
+  try{await cmd('04',8000);markCleared();$('dtcs').innerHTML='<span style="color:var(--mut)">Clear command sent.</span>'}catch(e){log(e.message)}
+});
+$('readVin').onclick=()=>withPollingPaused(async()=>{
+  try{
+    const r=await cmd('0902',8000);
+    const hex=r.map(l=>l.replace(/^\d:/,'')).join('').replace(/\s/g,'').replace(/4902\d{2}/g,'');
+    let vin='';for(let i=0;i+1<hex.length;i+=2){const c=parseInt(hex.substr(i,2),16);if(c>=48&&c<=90)vin+=String.fromCharCode(c)}
+    vin=vin.slice(-17);vinCache=vin;let h=row('VIN',vin||'not available');$('dtcs').innerHTML=h;
+    if(vin.length===17)try{
+      const j=await(await fetch('https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVinValues/'+vin+'?format=json')).json(),x=j.Results[0];
+      h+=row('Vehicle',[x.ModelYear,x.Make,x.Model].filter(Boolean).join(' ')||'unknown');
+      h+=row('Engine',[x.DisplacementL&&(+x.DisplacementL).toFixed(1)+' L',x.EngineCylinders&&x.EngineCylinders+' cyl'].filter(Boolean).join(' · ')||'unknown');
+      $('dtcs').innerHTML=h;
+    }catch(e){log('VIN lookup needs internet: '+e.message)}
+  }catch(e){log(e.message)}
+});
+
+// ---------- maintenance ----------
+function renderMaint(){
+  const m=$('maint');m.innerHTML='';
+  S.maint.forEach((it,i)=>{
+    const left=it.last+it.km-S.odo,[v,u]=cv(Math.abs(left),'km'),d=document.createElement('div');d.className='dtc';
+    const nm=document.createElement('b');nm.style.cssText='min-width:140px;color:var(--text)';nm.textContent=it.n;
+    const sp=document.createElement('span');sp.style.flex='1';sp.className=left<0?'bad':left<1000?'':'ok';sp.textContent=(left<0?'Overdue by ':'Due in ')+Math.round(v)+' '+u;
+    const b=document.createElement('button');b.className='sec';b.textContent='Done';b.onclick=()=>{it.last=S.odo;save();renderMaint()};
+    const x=document.createElement('button');x.className='sec';x.textContent='✕';x.onclick=()=>{S.maint.splice(i,1);save();renderMaint()};
+    d.append(nm,sp,b,x);m.appendChild(d);
+  });
+}
+$('addm').onclick=()=>{
+  const n=prompt('Service item name?');if(!n)return;
+  const v=parseFloat(prompt('Interval in '+(S.units==='i'?'miles':'km')+'?'));if(!v)return;
+  S.maint.push({n,km:S.units==='i'?v/.621371:v,last:S.odo});save();renderMaint();
+};
+
+// ---------- settings ----------
+function applySettings(){
+  document.body.classList.toggle('light',S.theme==='l');document.body.classList.toggle('hud',!!S.hud);
+  $('odo').value=Math.round(cv(S.odo,'km')[0]);renderMaint();renderTrip();drawGraph();
+  for(const id in dialEls){dialEls[id].querySelector('.u').textContent=cv(0,P(id)[2])[1]}
+}
+document.querySelectorAll('[data-k]').forEach(el=>{
+  const k=el.dataset.k;if(el.type==='checkbox')el.checked=!!S[k];else el.value=S[k];
+  el.onchange=()=>{S[k]=el.type==='checkbox'?(el.checked?1:0):el.type==='number'?+el.value:el.value;save();applySettings()};
+});
+$('odo').onchange=()=>{const v=+$('odo').value;S.odo=S.units==='i'?v/.621371:v;save();renderMaint()};
+function buildSlots(){
+  const s=$('slots');s.innerHTML='<span style="color:var(--mut);align-self:center">Dials:</span>';
+  S.dials.forEach((id,i)=>{
+    const sel=document.createElement('select');PIDS.filter(p=>!p[6]).forEach(p=>sel.add(new Option(p[1],p[0])));sel.value=id;
+    sel.onchange=()=>{const v=sel.value,j=S.dials.indexOf(v);if(j>=0&&j!==i)S.dials[j]=S.dials[i];S.dials[i]=v;save();buildSlots();buildDials()};
+    s.appendChild(sel);
+  });
+}
+let wl;async function keepAwake(){try{wl=await navigator.wakeLock.request('screen')}catch(e){}}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&connected)keepAwake()});
+$('fs').onclick=()=>{keepAwake();document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen().catch(()=>{})};
+
+// ---------- terminal ----------
+$('send').onclick=()=>{const c=$('cmd').value.trim().toUpperCase();if(!c)return;$('cmd').value='';withPollingPaused(()=>cmd(c,8000).catch(e=>log(e.message)))};
+$('cmd').addEventListener('keydown',e=>{if(e.key==='Enter')$('send').click()});
+
+// ---------- start ----------
+buildDials();buildSlots();resetTrip();applySettings();
+setInterval(renderTrip,1000);setInterval(renderFinds,2000);setInterval(save,30000);
+</script>
+</body>
+</html>
